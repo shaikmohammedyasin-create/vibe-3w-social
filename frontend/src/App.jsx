@@ -5,6 +5,7 @@ import AuthModal from './components/AuthModal';
 import CreatePost from './components/CreatePost';
 import PostCard from './components/PostCard';
 import {
+  IconBell,
   IconBookmark,
   IconHome,
   IconLogOut,
@@ -13,10 +14,13 @@ import {
   IconSearch,
   IconSun,
   IconUser,
+  IconUsers,
   IconX,
 } from './components/Icons';
 
 const BUILDERS = ['yasin_dev', 'ananya_ui', 'arjun_mern', 'priya_builds'];
+const BANNER_SWATCHES = ['#f1ecff', '#fff4d6', '#e6f9f0', '#e7f4ff', '#ffeaf3'];
+const SEEN_ACTIVITY_KEY = 'vibe_seen_activity_count';
 
 function launchConfetti() {
   const colors = ['#7c5cff', '#ff7ab6', '#ffb703', '#2ec4b6', '#4ea8de'];
@@ -47,13 +51,14 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState('login');
-  const [tab, setTab] = useState('all'); // all | saved | mine
+  const [tab, setTab] = useState('all'); // all | following | saved | mine
   const [sort, setSort] = useState('latest'); // latest | liked | discussed
   const [apiStatus, setApiStatus] = useState('checking'); // checking | ok | waking
   const [leaderboard, setLeaderboard] = useState([]);
   const [showTopBtn, setShowTopBtn] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeAuthor, setActiveAuthor] = useState('');
   const [savedIds, setSavedIds] = useState(() => {
     try {
@@ -67,9 +72,25 @@ export default function App() {
     () => localStorage.getItem('vibe_hero_dismissed') === '1'
   );
   const [likesModal, setLikesModal] = useState(null); // string[] | null
+  const [likesQuery, setLikesQuery] = useState('');
   const [profileUser, setProfileUser] = useState(null); // username | null
+  const [profileData, setProfileData] = useState(null); // server user doc | null
+  const [editingBio, setEditingBio] = useState(false);
+  const [bioDraft, setBioDraft] = useState('');
+  const [bannerDraft, setBannerDraft] = useState('#f1ecff');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [seenActivityCount, setSeenActivityCount] = useState(() => {
+    try {
+      return parseInt(localStorage.getItem(SEEN_ACTIVITY_KEY) || '0', 10) || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [deleteTarget, setDeleteTarget] = useState(null); // post | null
   const [lightbox, setLightbox] = useState(null); // image src | null
+  const [highlightedPostId, setHighlightedPostId] = useState(null);
   const [toast, setToast] = useState('');
 
   const composerRef = useRef(null);
@@ -78,7 +99,7 @@ export default function App() {
   const showToast = useCallback((msg) => {
     setToast(msg);
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(''), 2200);
+    toastTimer.current = setTimeout(() => setToast(''), 2400);
   }, []);
 
   useEffect(() => {
@@ -87,11 +108,29 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 150);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    const onExpired = () => {
+      setUser(null);
+      setTab((prev) => (prev === 'mine' || prev === 'following' ? 'all' : prev));
+      showToast('Session expired — please sign in again.');
+      setAuthMode('login');
+      setAuthOpen(true);
+    };
+    window.addEventListener('vibe:auth-expired', onExpired);
+    return () => window.removeEventListener('vibe:auth-expired', onExpired);
+  }, [showToast]);
+
+  useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') {
         setLightbox(null);
         setLikesModal(null);
         setProfileUser(null);
+        setActivityOpen(false);
         setDeleteTarget(null);
       }
     };
@@ -143,14 +182,63 @@ export default function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, [loadLeaderboard]);
 
-  function updateUserPoints(newPoints) {
-    if (typeof newPoints !== 'number') return;
+  // Handle /post/:id permalink on initial load
+  useEffect(() => {
+    const match = window.location.pathname.match(/^\/post\/([a-f0-9]{24})$/i);
+    if (!match) return;
+    const pid = match[1];
+    setHighlightedPostId(pid);
+    api
+      .getPost(pid)
+      .then((data) => {
+        if (data?.post) {
+          setPosts((prev) =>
+            prev.some((p) => p._id === data.post._id) ? prev : [data.post, ...prev]
+          );
+          setTimeout(() => {
+            document.getElementById(`post-${pid}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 250);
+        }
+      })
+      .catch(() => showToast('That post link could not be found.'));
+  }, [showToast]);
+
+  // Fetch live profile metadata from MongoDB users collection whenever profile modal opens
+  useEffect(() => {
+    if (!profileUser) {
+      setProfileData(null);
+      setEditingBio(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getProfile(profileUser)
+      .then((data) => {
+        if (cancelled) return;
+        setProfileData(data.user || null);
+        setBioDraft(data.user?.bio || '');
+        setBannerDraft(data.user?.bannerColor || '#f1ecff');
+      })
+      .catch(() => {
+        if (!cancelled) setProfileData(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profileUser]);
+
+  function updateUser(patch) {
     setUser((prev) => {
       if (!prev) return prev;
-      const updated = { ...prev, points: newPoints };
+      const updated = { ...prev, ...patch };
       localStorage.setItem('vibe_user', JSON.stringify(updated));
       return updated;
     });
+  }
+
+  function updateUserPoints(newPoints) {
+    if (typeof newPoints !== 'number') return;
+    updateUser({ points: newPoints });
   }
 
   async function handleAuth(mode, payload) {
@@ -170,7 +258,8 @@ export default function App() {
     localStorage.removeItem('vibe_token');
     localStorage.removeItem('vibe_user');
     setUser(null);
-    if (tab === 'mine') setTab('all');
+    setActivityOpen(false);
+    if (tab === 'mine' || tab === 'following') setTab('all');
     showToast('Signed out');
   }
 
@@ -184,6 +273,7 @@ export default function App() {
     setPosts((prev) => [data.post, ...prev]);
     setPagination((prev) => ({ ...prev, total: (prev.total || 0) + 1 }));
     updateUserPoints(data.points);
+    loadLeaderboard();
     launchConfetti();
     showToast('Vibe published! (+100 pts)');
   }
@@ -231,14 +321,49 @@ export default function App() {
     }
   }
 
+  async function handleVotePoll(postId, optionIndex) {
+    if (!user) {
+      requireAuth();
+      return;
+    }
+    try {
+      const data = await api.votePoll(postId, optionIndex);
+      setPosts((prev) => prev.map((p) => (p._id === postId ? data.post : p)));
+      showToast('Vote recorded!');
+    } catch (err) {
+      showToast(err.message || 'Could not record vote.');
+    }
+  }
+
   async function handleToggleLike(id) {
     if (!user) return requireAuth();
+    const uname = user.username;
+    const prevPosts = posts;
+    const prevPoints = user.points ?? 50;
+    const target = posts.find((p) => p._id === id);
+    const wasLiked = target && (target.likes || []).includes(uname);
+
+    // Optimistic heart flip + points sync
+    setPosts((curr) =>
+      curr.map((p) => {
+        if (p._id !== id) return p;
+        const nextLikes = wasLiked
+          ? (p.likes || []).filter((u) => u !== uname)
+          : [...new Set([...(p.likes || []), uname])];
+        return { ...p, likes: nextLikes };
+      })
+    );
+    updateUserPoints(Math.max(0, prevPoints + (wasLiked ? -5 : 5)));
+
     try {
       const data = await api.toggleLike(id);
-      setPosts((prev) => prev.map((p) => (p._id === id ? data.post : p)));
+      setPosts((curr) => curr.map((p) => (p._id === id ? data.post : p)));
       updateUserPoints(data.points);
+      loadLeaderboard();
       showToast(data.deltaPoints > 0 ? 'Liked! (+5 pts)' : 'Like removed (−5 pts)');
     } catch (err) {
+      setPosts(prevPosts);
+      updateUserPoints(prevPoints);
       showToast(err.message || 'Could not update like.');
     }
   }
@@ -262,6 +387,7 @@ export default function App() {
       const data = await api.addComment(id, text);
       setPosts((prev) => prev.map((p) => (p._id === id ? data.post : p)));
       updateUserPoints(data.points);
+      loadLeaderboard();
       showToast('Comment added (+5 pts)');
       return true;
     } catch (err) {
@@ -280,12 +406,44 @@ export default function App() {
     }
   }
 
-  function handleShare(post) {
-    const snippet = `"${(post.text || 'Check out this vibe').slice(0, 80)}" — @${post.username}`;
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(snippet).catch(() => {});
+  async function handleToggleFollow(targetUsername) {
+    if (!user) return requireAuth();
+    setFollowBusy(true);
+    try {
+      const data = await api.toggleFollow(targetUsername);
+      updateUser({ following: data.following || [] });
+      showToast(data.isFollowing ? `Following @${targetUsername}` : `Unfollowed @${targetUsername}`);
+    } catch (err) {
+      showToast(err.message || 'Could not update follow.');
+    } finally {
+      setFollowBusy(false);
     }
-    showToast('Copied post link snippet');
+  }
+
+  async function handleSaveProfile(e) {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const data = await api.updateProfile({ bio: bioDraft.trim(), bannerColor: bannerDraft });
+      if (data.user) {
+        setProfileData(data.user);
+        updateUser({ bio: data.user.bio, bannerColor: data.user.bannerColor });
+      }
+      setEditingBio(false);
+      showToast('Profile updated');
+    } catch (err) {
+      showToast(err.message || 'Could not save profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  function handleShare(post) {
+    const permalink = `${window.location.origin}/post/${post._id}`;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(permalink).catch(() => {});
+    }
+    showToast('Copied post permalink!');
   }
 
   function focusComposer() {
@@ -299,6 +457,13 @@ export default function App() {
     return posts.filter((p) => new Date(p.createdAt).toDateString() === todayStr).length;
   }, [posts]);
 
+  const knownUsers = useMemo(() => {
+    const set = new Set(BUILDERS);
+    leaderboard.forEach((u) => u?.username && set.add(u.username));
+    posts.forEach((p) => p?.username && set.add(p.username));
+    return [...set];
+  }, [leaderboard, posts]);
+
   const trendingTags = useMemo(() => {
     const counts = {};
     posts.forEach((p) => {
@@ -311,11 +476,57 @@ export default function App() {
       .slice(0, 6);
   }, [posts]);
 
+  const followingList = useMemo(() => user?.following || [], [user?.following]);
+
+  // Activity feed derived purely from posts collection (strictly zero 3rd collection!)
+  const activityItems = useMemo(() => {
+    if (!user) return [];
+    const items = [];
+    posts.forEach((p) => {
+      if (p.username !== user.username) return;
+      (p.likes || []).forEach((liker) => {
+        if (liker !== user.username) {
+          items.push({
+            id: `like-${p._id}-${liker}`,
+            type: 'like',
+            actor: liker,
+            postId: p._id,
+            snippet: (p.text || 'your vibe').slice(0, 48),
+            time: p.createdAt,
+          });
+        }
+      });
+      (p.comments || []).forEach((c) => {
+        if (c.username !== user.username) {
+          items.push({
+            id: `comment-${c._id || `${p._id}-${c.username}-${c.createdAt}`}`,
+            type: 'comment',
+            actor: c.username,
+            postId: p._id,
+            snippet: (c.text || '').slice(0, 56),
+            time: c.createdAt || p.createdAt,
+          });
+        }
+      });
+    });
+    return items.sort((a, b) => new Date(b.time) - new Date(a.time)).slice(0, 20);
+  }, [posts, user]);
+
+  const unreadActivity = Math.max(0, activityItems.length - seenActivityCount);
+
+  function openActivity() {
+    if (!user) return requireAuth();
+    setActivityOpen(true);
+    setSeenActivityCount(activityItems.length);
+    localStorage.setItem(SEEN_ACTIVITY_KEY, String(activityItems.length));
+  }
+
   const filteredPosts = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return posts.filter((p) => {
       if (tab === 'saved' && !savedIds.includes(p._id)) return false;
       if (tab === 'mine' && (!user || p.username !== user.username)) return false;
+      if (tab === 'following' && (!user || !followingList.includes(p.username))) return false;
       if (activeAuthor && p.username !== activeAuthor) return false;
       if (q) {
         const hay = `${p.username} ${p.text || ''} ${p.mood || ''} ${(p.tags || []).join(' ')}`.toLowerCase();
@@ -323,7 +534,13 @@ export default function App() {
       }
       return true;
     });
-  }, [posts, tab, savedIds, user, activeAuthor, search]);
+  }, [posts, tab, savedIds, user, followingList, activeAuthor, debouncedSearch]);
+
+  const filteredLikes = useMemo(() => {
+    if (!likesModal) return [];
+    const q = likesQuery.trim().toLowerCase();
+    return q ? likesModal.filter((u) => u.toLowerCase().includes(q)) : likesModal;
+  }, [likesModal, likesQuery]);
 
   const profileStats = useMemo(() => {
     if (!profileUser) return null;
@@ -332,9 +549,12 @@ export default function App() {
     return { authored, likesReceived };
   }, [profileUser, posts]);
 
+  const isOwnProfile = !!(user && profileUser === user.username);
+  const isFollowingProfile = !!(user && profileUser && followingList.includes(profileUser));
+
   return (
     <div className="layout-shell">
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" role="status">{toast}</div>}
 
       {/* Left Desktop Navigation Rail */}
       <aside className="left-rail">
@@ -348,7 +568,7 @@ export default function App() {
           />
         </div>
 
-        <nav className="rail-nav">
+        <nav className="rail-nav" aria-label="Primary navigation">
           <button
             className={`rail-link ${tab === 'all' && !activeAuthor ? 'active' : ''}`}
             onClick={() => {
@@ -359,6 +579,12 @@ export default function App() {
           >
             <IconHome /> <span>Home feed</span>
           </button>
+          <button
+            className={`rail-link ${tab === 'following' ? 'active' : ''}`}
+            onClick={() => (user ? setTab('following') : requireAuth())}
+          >
+            <IconUsers /> <span>Following{user ? ` (${followingList.length})` : ''}</span>
+          </button>
           <button className={`rail-link ${tab === 'saved' ? 'active' : ''}`} onClick={() => setTab('saved')}>
             <IconBookmark /> <span>Saved ({savedIds.length})</span>
           </button>
@@ -367,6 +593,13 @@ export default function App() {
             onClick={() => (user ? setTab('mine') : requireAuth())}
           >
             <IconUser /> <span>My posts</span>
+          </button>
+          <button className="rail-link" onClick={openActivity}>
+            <span className="bell-wrap">
+              <IconBell />
+              {user && unreadActivity > 0 && <span className="unread-dot" aria-hidden="true" />}
+            </span>
+            <span>Activity{user && unreadActivity > 0 ? ` (${unreadActivity})` : ''}</span>
           </button>
           <button className="rail-link" onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}>
             {theme === 'light' ? <IconMoon /> : <IconSun />}
@@ -397,7 +630,7 @@ export default function App() {
                   <span>{user.points ?? 50} pts</span>
                 </div>
               </div>
-              <button className="icon-subtle-btn" title="Sign out" onClick={handleLogout}>
+              <button className="icon-subtle-btn" title="Sign out" aria-label="Sign out" onClick={handleLogout}>
                 <IconLogOut />
               </button>
             </>
@@ -417,6 +650,17 @@ export default function App() {
             <span>vibe.</span>
           </div>
           <div className="mobile-topbar-actions">
+            {user && (
+              <button
+                type="button"
+                className="icon-circle-btn bell-wrap"
+                aria-label="Open activity"
+                onClick={openActivity}
+              >
+                <IconBell size={16} />
+                {unreadActivity > 0 && <span className="unread-dot" aria-hidden="true" />}
+              </button>
+            )}
             <button
               className="icon-circle-btn"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
@@ -467,7 +711,7 @@ export default function App() {
               className={`story-item ${activeAuthor === name ? 'active' : ''}`}
               onClick={() => setActiveAuthor((prev) => (prev === name ? '' : name))}
             >
-              <div className="story-ring">
+              <div className={`story-ring ${activeAuthor === name ? 'ring-active' : ''}`}>
                 <img src={getAvatar(name)} alt={name} />
               </div>
               <span>{name.split('_')[0]}</span>
@@ -489,11 +733,11 @@ export default function App() {
               <IconX size={15} />
             </button>
             <div className="hero-art-wrap">
-              <img src="/assets/hero-clouds.png" alt="Friendly cloud mascots" />
+              <img className="hero-mascot" src="/assets/hero-clouds.png" alt="Friendly cloud mascots" />
             </div>
             <div className="hero-body">
               <h1>Share the vibe</h1>
-              <p>A calm, playful social feed for builders — post updates, tag moods, and cheer your crew.</p>
+              <p>A calm, playful social feed for builders — post updates, run polls, tag moods, and cheer your crew.</p>
               <div className="hero-avatars">
                 {BUILDERS.map((b) => (
                   <img key={b} src={getAvatar(b)} alt={b} />
@@ -518,6 +762,7 @@ export default function App() {
         {/* Composer */}
         <CreatePost
           user={user}
+          knownUsers={knownUsers}
           onCreate={handleCreatePost}
           onRequireAuth={requireAuth}
           textareaRef={composerRef}
@@ -532,10 +777,12 @@ export default function App() {
               placeholder="Search posts, @users, moods, or #tags..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search feed"
             />
             {(search || activeAuthor) && (
               <button
                 className="icon-subtle-btn"
+                aria-label="Clear search and author filter"
                 onClick={() => {
                   setSearch('');
                   setActiveAuthor('');
@@ -549,6 +796,12 @@ export default function App() {
             <div className="seg-tabs">
               <button className={`seg-tab ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>
                 All vibes
+              </button>
+              <button
+                className={`seg-tab ${tab === 'following' ? 'active' : ''}`}
+                onClick={() => (user ? setTab('following') : requireAuth())}
+              >
+                Following
               </button>
               <button className={`seg-tab ${tab === 'saved' ? 'active' : ''}`} onClick={() => setTab('saved')}>
                 Saved
@@ -612,21 +865,41 @@ export default function App() {
           </div>
         ) : filteredPosts.length === 0 ? (
           <div className="empty-card">
-            <h3>No vibes match yet</h3>
-            <p className="muted-sub">Try clearing your filters or publish a fresh update.</p>
-            {(search || activeAuthor || tab !== 'all') && (
-              <button
-                type="button"
-                className="btn-soft"
-                style={{ marginTop: 10 }}
-                onClick={() => {
-                  setSearch('');
-                  setActiveAuthor('');
-                  setTab('all');
-                }}
-              >
-                Clear all filters
-              </button>
+            <h3>{tab === 'following' && followingList.length === 0 ? 'Follow a few builders' : 'No vibes match yet'}</h3>
+            <p className="muted-sub">
+              {tab === 'following' && followingList.length === 0
+                ? 'Tap a builder below to follow their updates in this feed.'
+                : 'Try clearing your filters or publish a fresh update.'}
+            </p>
+            {tab === 'following' && followingList.length === 0 ? (
+              <div className="follow-suggestions">
+                {BUILDERS.filter((b) => b !== user?.username).map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    className="btn-soft"
+                    onClick={() => handleToggleFollow(b)}
+                    disabled={followBusy}
+                  >
+                    + Follow @{b}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              (search || activeAuthor || tab !== 'all') && (
+                <button
+                  type="button"
+                  className="btn-soft"
+                  style={{ marginTop: 10 }}
+                  onClick={() => {
+                    setSearch('');
+                    setActiveAuthor('');
+                    setTab('all');
+                  }}
+                >
+                  Clear all filters
+                </button>
+              )
             )}
           </div>
         ) : (
@@ -636,15 +909,20 @@ export default function App() {
               post={post}
               currentUser={user}
               saved={savedIds.includes(post._id)}
+              highlighted={highlightedPostId === post._id}
               onToggleLike={handleToggleLike}
               onToggleSave={handleToggleSave}
               onAddComment={handleAddComment}
               onDeleteComment={handleDeleteComment}
               onEditPost={handleEditPost}
               onTogglePin={handleTogglePin}
+              onVotePoll={handleVotePoll}
               onDeletePost={setDeleteTarget}
               onTagClick={(tag) => setSearch(tag)}
-              onOpenLikes={setLikesModal}
+              onOpenLikes={(list) => {
+                setLikesQuery('');
+                setLikesModal(list);
+              }}
               onOpenProfile={setProfileUser}
               onOpenImage={setLightbox}
               onShare={handleShare}
@@ -653,7 +931,7 @@ export default function App() {
         )}
 
         {/* Load more pagination */}
-        {!loading && pagination.hasMore && tab === 'all' && !search && !activeAuthor && (
+        {!loading && pagination.hasMore && tab === 'all' && !debouncedSearch && !activeAuthor && (
           <button
             className="load-more-btn"
             disabled={loadingMore}
@@ -716,7 +994,16 @@ export default function App() {
               return (
                 <button key={name} className="builder-row leaderboard-row" onClick={() => setProfileUser(name)}>
                   <span className="leader-rank" aria-hidden="true">{medal}</span>
-                  <img className="avatar-sm" src={getAvatar(name)} alt={name} />
+                  {getAvatar(name) ? (
+                    <img className="avatar-sm" src={getAvatar(name)} alt={name} />
+                  ) : (
+                    <span
+                      className="avatar-sm avatar-fallback"
+                      style={{ background: getPastelColor(name) }}
+                    >
+                      {name[0].toUpperCase()}
+                    </span>
+                  )}
                   <span className="leader-name">@{name}</span>
                   {typeof entry.points === 'number' && (
                     <span className="leader-pts">{entry.points} pts</span>
@@ -744,7 +1031,7 @@ export default function App() {
       )}
 
       {/* Mobile Floating Pill Bottom Dock */}
-      <nav className="bottom-dock">
+      <nav className="bottom-dock" aria-label="Mobile navigation">
         <button className={`dock-btn ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>
           <IconHome size={16} /> Feed
         </button>
@@ -767,130 +1054,268 @@ export default function App() {
 
       {/* Liked By Modal */}
       {likesModal && (
-        <div className="modal-backdrop" onClick={() => setLikesModal(null)}>
+        <div className="modal-backdrop" onClick={() => setLikesModal(null)} role="dialog" aria-modal="true">
           <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2>Liked by ({likesModal.length})</h2>
-              <button className="icon-circle-btn" onClick={() => setLikesModal(null)}>
+              <button className="icon-circle-btn" aria-label="Close likes modal" onClick={() => setLikesModal(null)}>
                 <IconX />
               </button>
             </div>
+            {likesModal.length > 3 && (
+              <input
+                type="text"
+                className="modal-search-input"
+                placeholder="Filter usernames..."
+                value={likesQuery}
+                onChange={(e) => setLikesQuery(e.target.value)}
+                aria-label="Filter liked usernames"
+              />
+            )}
             <div className="likes-list">
-              {likesModal.map((uname) => (
-                <button
-                  key={uname}
-                  className="like-user-row"
-                  onClick={() => {
-                    setLikesModal(null);
-                    setProfileUser(uname);
-                  }}
-                >
-                  {getAvatar(uname) ? (
-                    <img className="avatar-sm" src={getAvatar(uname)} alt={uname} />
-                  ) : (
-                    <div
-                      className="avatar-sm avatar-fallback"
-                      style={{ background: getPastelColor(uname) }}
-                    >
-                      {uname[0].toUpperCase()}
-                    </div>
-                  )}
-                  <strong>@{uname}</strong>
-                </button>
-              ))}
+              {filteredLikes.length === 0 ? (
+                <p className="muted-sub">No matching usernames.</p>
+              ) : (
+                filteredLikes.map((uname) => (
+                  <button
+                    key={uname}
+                    className="like-user-row"
+                    onClick={() => {
+                      setLikesModal(null);
+                      setProfileUser(uname);
+                    }}
+                  >
+                    {getAvatar(uname) ? (
+                      <img className="avatar-sm" src={getAvatar(uname)} alt={uname} />
+                    ) : (
+                      <div
+                        className="avatar-sm avatar-fallback"
+                        style={{ background: getPastelColor(uname) }}
+                      >
+                        {uname[0].toUpperCase()}
+                      </div>
+                    )}
+                    <strong>@{uname}</strong>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Profile Drawer/Modal */}
-      {profileUser && profileStats && (
-        <div className="modal-backdrop" onClick={() => setProfileUser(null)}>
+      {/* Activity Drawer / Modal (Derived purely from posts collection) */}
+      {activityOpen && (
+        <div className="modal-backdrop" onClick={() => setActivityOpen(false)} role="dialog" aria-modal="true">
           <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
+              <div>
+                <h2>Activity</h2>
+                <p className="muted-sub">Likes & comments on your vibes</p>
+              </div>
+              <button className="icon-circle-btn" aria-label="Close activity" onClick={() => setActivityOpen(false)}>
+                <IconX />
+              </button>
+            </div>
+            <div className="likes-list">
+              {activityItems.length === 0 ? (
+                <p className="muted-sub">No activity yet — post a vibe to get hearts and replies!</p>
+              ) : (
+                activityItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="activity-row"
+                    onClick={() => {
+                      setActivityOpen(false);
+                      setTab('all');
+                      setHighlightedPostId(item.postId);
+                      setTimeout(() => {
+                        document.getElementById(`post-${item.postId}`)?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'center',
+                        });
+                      }, 120);
+                    }}
+                  >
+                    {getAvatar(item.actor) ? (
+                      <img className="avatar-sm" src={getAvatar(item.actor)} alt={item.actor} />
+                    ) : (
+                      <span
+                        className="avatar-sm avatar-fallback"
+                        style={{ background: getPastelColor(item.actor) }}
+                      >
+                        {item.actor[0].toUpperCase()}
+                      </span>
+                    )}
+                    <div className="activity-text">
+                      <strong>@{item.actor}</strong>{' '}
+                      <span>{item.type === 'like' ? 'liked your vibe' : 'commented'}:</span>
+                      <div className="activity-snippet">"{item.snippet}"</div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Profile Drawer/Modal (MongoDB users collection: bio, bannerColor, following) */}
+      {profileUser && profileStats && (
+        <div className="modal-backdrop" onClick={() => setProfileUser(null)} role="dialog" aria-modal="true">
+          <div className="modal-card modal-sm profile-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="profile-banner"
+              style={{ background: editingBio ? bannerDraft : profileData?.bannerColor || '#f1ecff' }}
+            >
+              <button
+                className="icon-circle-btn profile-close-btn"
+                aria-label="Close profile"
+                onClick={() => setProfileUser(null)}
+              >
+                <IconX />
+              </button>
+            </div>
+
+            <div className="profile-modal-body">
               <div className="profile-modal-head">
                 {getAvatar(profileUser) ? (
-                  <img className="avatar-lg" src={getAvatar(profileUser)} alt={profileUser} />
+                  <img className="avatar-lg profile-avatar-overlap" src={getAvatar(profileUser)} alt={profileUser} />
                 ) : (
                   <div
-                    className="avatar-lg avatar-fallback"
+                    className="avatar-lg avatar-fallback profile-avatar-overlap"
                     style={{ background: getPastelColor(profileUser) }}
                   >
                     {profileUser[0].toUpperCase()}
                   </div>
                 )}
-                <div>
+                <div className="profile-title-block">
                   <h2>@{profileUser}</h2>
-                  <p className="muted-sub">Builder on vibe.</p>
+                  {!editingBio && (
+                    <p className="muted-sub">
+                      {profileData?.bio || 'Builder on vibe.'}
+                    </p>
+                  )}
                 </div>
               </div>
-              <button className="icon-circle-btn" onClick={() => setProfileUser(null)}>
-                <IconX />
-              </button>
-            </div>
-            <div className="stats-grid">
-              <div className="stat-tile lavender">
-                <span className="stat-label">Posts</span>
-                <strong>{profileStats.authored.length}</strong>
-              </div>
-              <div className="stat-tile pink">
-                <span className="stat-label">Likes</span>
-                <strong>{profileStats.likesReceived}</strong>
-              </div>
-              {user && user.username === profileUser && (
-                <div className="stat-tile amber">
-                  <span className="stat-label">Points</span>
-                  <strong>{user.points ?? 50}</strong>
+
+              {editingBio && isOwnProfile ? (
+                <form className="bio-editor" onSubmit={handleSaveProfile}>
+                  <textarea
+                    rows={2}
+                    maxLength={160}
+                    value={bioDraft}
+                    onChange={(e) => setBioDraft(e.target.value)}
+                    placeholder="Write a short bio..."
+                    aria-label="Edit bio"
+                  />
+                  <div className="bio-counter">{bioDraft.length} / 160</div>
+                  <div className="swatch-row" role="group" aria-label="Choose profile banner color">
+                    {BANNER_SWATCHES.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        className={`banner-swatch ${bannerDraft === hex ? 'active' : ''}`}
+                        style={{ background: hex }}
+                        aria-label={`Banner color ${hex}`}
+                        onClick={() => setBannerDraft(hex)}
+                      />
+                    ))}
+                  </div>
+                  <div className="edit-actions">
+                    <button type="button" className="btn-soft" onClick={() => setEditingBio(false)}>
+                      Cancel
+                    </button>
+                    <button type="submit" className="btn-primary btn-sm" disabled={savingProfile}>
+                      {savingProfile ? 'Saving...' : 'Save profile'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="profile-action-row">
+                  {isOwnProfile ? (
+                    <button type="button" className="btn-soft" onClick={() => setEditingBio(true)}>
+                      Edit bio & banner
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={isFollowingProfile ? 'btn-soft' : 'btn-primary btn-sm'}
+                      disabled={followBusy}
+                      onClick={() => handleToggleFollow(profileUser)}
+                    >
+                      {isFollowingProfile ? 'Following' : 'Follow'}
+                    </button>
+                  )}
                 </div>
               )}
-            </div>
-            <div className="profile-posts-list">
-              {profileStats.authored.map((p) => (
-                <div key={p._id} className="mini-post-item">
-                  <span className={`mood-badge mood-${p.mood || 'Chill'}`}>{p.mood || 'Vibe'}</span>
-                  <p>{p.text || 'Shared a photo'}</p>
+
+              <div className="stats-grid" style={{ marginTop: 12 }}>
+                <div className="stat-tile lavender">
+                  <span className="stat-label">Posts</span>
+                  <strong>{profileStats.authored.length}</strong>
                 </div>
-              ))}
-            </div>
-            <button
-              className="btn-primary full-width"
-              onClick={() => {
-                setActiveAuthor(profileUser);
-                setTab('all');
-                setProfileUser(null);
-              }}
-            >
-              Filter feed by @{profileUser}
-            </button>
-            {user && user.username === profileUser && (
+                <div className="stat-tile pink">
+                  <span className="stat-label">Likes</span>
+                  <strong>{profileStats.likesReceived}</strong>
+                </div>
+                <div className="stat-tile amber">
+                  <span className="stat-label">Points</span>
+                  <strong>{isOwnProfile ? user.points ?? 50 : profileData?.points ?? '—'}</strong>
+                </div>
+              </div>
+
+              <div className="profile-posts-list">
+                {profileStats.authored.map((p) => (
+                  <div key={p._id} className="mini-post-item">
+                    <span className={`mood-badge mood-${p.mood || 'Chill'}`}>{p.mood || 'Vibe'}</span>
+                    <p>{p.text || (p.poll?.question ? `Poll: ${p.poll.question}` : 'Shared a photo')}</p>
+                  </div>
+                ))}
+              </div>
+
               <button
-                type="button"
-                className="btn-soft full-width"
-                style={{ marginTop: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                className="btn-primary full-width"
                 onClick={() => {
+                  setActiveAuthor(profileUser);
+                  setTab('all');
                   setProfileUser(null);
-                  handleLogout();
                 }}
               >
-                <IconLogOut size={15} /> Sign out
+                Filter feed by @{profileUser}
               </button>
-            )}
+
+              {isOwnProfile && (
+                <button
+                  type="button"
+                  className="btn-soft full-width"
+                  style={{ marginTop: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                  onClick={() => {
+                    setProfileUser(null);
+                    handleLogout();
+                  }}
+                >
+                  <IconLogOut size={15} /> Sign out
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* Delete Confirm Modal */}
       {deleteTarget && (
-        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
+        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)} role="dialog" aria-modal="true">
           <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2>Delete this vibe?</h2>
-              <button className="icon-circle-btn" onClick={() => setDeleteTarget(null)}>
+              <button className="icon-circle-btn" aria-label="Cancel delete" onClick={() => setDeleteTarget(null)}>
                 <IconX />
               </button>
             </div>
             <p className="muted-sub" style={{ marginBottom: 16 }}>
-              This will permanently remove the post and its comments from MongoDB.
+              This will permanently remove the post and its comments from MongoDB (−100 pts).
             </p>
             <div className="edit-actions">
               <button className="btn-soft" onClick={() => setDeleteTarget(null)}>

@@ -109,6 +109,15 @@ export default function AuthModal({ open, initialMode = 'login', onClose, onAuth
                 minLength={3}
                 maxLength={20}
               />
+              {username.length > 0 && (
+                <small
+                  className={`field-hint ${/^[a-zA-Z0-9_]{3,20}$/.test(username) ? 'valid' : 'warn'}`}
+                >
+                  {/^[a-zA-Z0-9_]{3,20}$/.test(username)
+                    ? 'Looks good — 3–20 letters, numbers, or _'
+                    : 'Use 3–20 letters, numbers, or underscores only'}
+                </small>
+              )}
             </label>
           )}
           <label>

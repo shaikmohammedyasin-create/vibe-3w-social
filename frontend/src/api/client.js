@@ -12,7 +12,14 @@ async function request(path, options = {}) {
   };
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || `Request failed (${res.status})`);
+  if (!res.ok) {
+    if (res.status === 401 && token && !path.startsWith('/api/auth/')) {
+      localStorage.removeItem('vibe_token');
+      localStorage.removeItem('vibe_user');
+      window.dispatchEvent(new CustomEvent('vibe:auth-expired'));
+    }
+    throw new Error(data.message || `Request failed (${res.status})`);
+  }
   return data;
 }
 

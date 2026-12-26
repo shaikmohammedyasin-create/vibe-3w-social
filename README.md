@@ -8,7 +8,8 @@ A clean, consumer-grade social feed built with **React.js (Vite)**, **Node.js / 
 |---|---|
 | **Public GitHub Repo** | https://github.com/shaikmohammedyasin-create/vibe-3w-social |
 | **Live Frontend (Vercel)** | https://frontend-chi-ivory-51.vercel.app |
-| **Backend Blueprint (Render)** | [`render.yaml`](./render.yaml) (`GET /api/health`) |
+| **Live Backend (Render)** | https://vibe-3w-social.onrender.com (`/api/health`) |
+| **Backend Blueprint** | [`render.yaml`](./render.yaml) |
 
 - **Hard rules verified:** Strictly **2** MongoDB collections (`users` & `posts`) · **0** TailwindCSS anywhere · Zero committed `.env` / `node_modules` / `dist`.
 - **One-click Demo Logins:** `@yasin_dev` (`yasin@demo.dev` / `demo123`), `@ananya_ui` (`ananya@demo.dev` / `demo123`).
@@ -44,7 +45,7 @@ flowchart LR
 | `PATCH` | `/api/posts/:id/like` | Atomic like/unlike (`+5` / `-5` pts) |
 | `POST` | `/api/posts/:id/comment` | Add comment (`+5` pts) |
 | `DELETE` | `/api/posts/:id/comments/:commentId` | Owner-only delete comment |
-| `DELETE` | `/api/posts/:id` | Owner-only delete post |
+| `DELETE` | `/api/posts/:id` | Owner-only delete post (`-100` pts clamped `>= 0`) |
 | `GET` | `/api/users/leaderboard` | Top builders ranked by points |
 | `GET` | `/api/users/:username` | Public profile |
 | `PATCH` | `/api/users/me` | Edit bio, banner color, avatar |

@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { getAvatar, getPastelColor } from '../utils/avatars';
 import {
   IconBookmark,
+  IconCheck,
   IconComment,
   IconEdit,
   IconHeart,
+  IconLink,
   IconShare,
   IconTrash,
   IconX,
@@ -46,16 +48,30 @@ function Avatar({ username, size = 'md', onClick }) {
   );
 }
 
+function extractFirstUrl(raw) {
+  if (!raw) return null;
+  const match = raw.match(/https?:\/\/[^\s<>'"]+/i);
+  if (!match) return null;
+  try {
+    const u = new URL(match[0]);
+    return { href: u.href, host: u.hostname.replace(/^www\./, '') };
+  } catch {
+    return null;
+  }
+}
+
 export default function PostCard({
   post,
   currentUser,
   saved,
+  highlighted = false,
   onToggleLike,
   onToggleSave,
   onAddComment,
   onDeleteComment,
   onEditPost,
   onTogglePin,
+  onVotePoll,
   onDeletePost,
   onTagClick,
   onOpenLikes,
@@ -63,7 +79,7 @@ export default function PostCard({
   onOpenImage,
   onShare,
 }) {
-  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(highlighted);
   const [commentText, setCommentText] = useState('');
   const [heartPop, setHeartPop] = useState(false);
   const [pointsDelta, setPointsDelta] = useState(null);
@@ -71,6 +87,8 @@ export default function PostCard({
   const [editText, setEditText] = useState(post.text || '');
   const [editMood, setEditMood] = useState(post.mood || 'Shipping');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [votingIdx, setVotingIdx] = useState(null);
+  const commentsEndRef = useRef(null);
 
   const isOwner = currentUser && currentUser.username === post.username;
   const liked = currentUser && (post.likes || []).includes(currentUser.username);
@@ -78,6 +96,17 @@ export default function PostCard({
   const comments = post.comments || [];
   const wordCount = (post.text || '').trim().split(/\s+/).filter(Boolean).length;
   const readMins = wordCount >= 40 ? Math.max(1, Math.round(wordCount / 180)) : 0;
+
+  const linkChip = useMemo(() => extractFirstUrl(post.text), [post.text]);
+
+  const poll = post.poll?.question && post.poll?.options?.length >= 2 ? post.poll : null;
+  const totalVotes = poll
+    ? poll.options.reduce((sum, opt) => sum + (opt.votes?.length || 0), 0)
+    : 0;
+  const myVoteIdx =
+    poll && currentUser
+      ? poll.options.findIndex((opt) => (opt.votes || []).includes(currentUser.username))
+      : -1;
 
   function handleLikeClick() {
     setHeartPop(false);
@@ -90,6 +119,16 @@ export default function PostCard({
     onToggleLike(post._id);
   }
 
+  async function handleVoteClick(idx) {
+    if (!onVotePoll) return;
+    setVotingIdx(idx);
+    try {
+      await onVotePoll(post._id, idx);
+    } finally {
+      setVotingIdx(null);
+    }
+  }
+
   async function handleCommentSubmit(e) {
     e.preventDefault();
     const val = commentText.trim();
@@ -98,6 +137,9 @@ export default function PostCard({
     if (ok) {
       setCommentText('');
       setCommentsOpen(true);
+      setTimeout(() => {
+        commentsEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
     }
   }
 
@@ -110,25 +152,42 @@ export default function PostCard({
 
   function renderRichText(raw) {
     if (!raw) return null;
-    const parts = raw.split(/(#[a-zA-Z0-9_]+)/g);
-    return parts.map((part, idx) =>
-      part.startsWith('#') ? (
-        <button
-          key={idx}
-          type="button"
-          className="hashtag-btn"
-          onClick={() => onTagClick(part.toLowerCase())}
-        >
-          {part}
-        </button>
-      ) : (
-        <React.Fragment key={idx}>{part}</React.Fragment>
-      )
-    );
+    const parts = raw.split(/(#[a-zA-Z0-9_]+|@[a-zA-Z0-9_]+)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('#')) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            className="hashtag-btn"
+            onClick={() => onTagClick(part.toLowerCase())}
+          >
+            {part}
+          </button>
+        );
+      }
+      if (part.startsWith('@') && part.length > 2) {
+        const uname = part.slice(1);
+        return (
+          <button
+            key={idx}
+            type="button"
+            className="mention-btn"
+            onClick={() => onOpenProfile(uname)}
+          >
+            {part}
+          </button>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
   }
 
   return (
-    <article className={`post-card ${post.pinned ? 'is-pinned' : ''}`}>
+    <article
+      className={`post-card ${post.pinned ? 'is-pinned' : ''} ${highlighted ? 'is-highlighted' : ''}`}
+      id={`post-${post._id}`}
+    >
       {post.pinned && (
         <div className="pinned-ribbon" aria-label="Pinned post">
           <span aria-hidden="true">📌</span> Pinned vibe
@@ -178,6 +237,7 @@ export default function PostCard({
                 type="button"
                 className="icon-subtle-btn danger"
                 title="Delete post"
+                aria-label="Delete post"
                 onClick={() => onDeletePost(post)}
               >
                 <IconTrash />
@@ -194,6 +254,7 @@ export default function PostCard({
             value={editText}
             maxLength={2000}
             onChange={(e) => setEditText(e.target.value)}
+            aria-label="Edit post text"
           />
           <div className="mood-row">
             {MOODS.map((m) => (
@@ -211,7 +272,12 @@ export default function PostCard({
             <button type="button" className="btn-soft" onClick={() => setEditing(false)}>
               Cancel
             </button>
-            <button type="button" className="btn-primary btn-sm" onClick={handleSaveEdit} disabled={savingEdit}>
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={handleSaveEdit}
+              disabled={savingEdit}
+            >
               {savingEdit ? 'Saving...' : 'Save changes'}
             </button>
           </div>
@@ -220,8 +286,62 @@ export default function PostCard({
         post.text && <p className="post-text">{renderRichText(post.text)}</p>
       )}
 
+      {!editing && linkChip && (
+        <a
+          className="link-chip"
+          href={linkChip.href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <IconLink size={13} />
+          <span>{linkChip.host}</span>
+        </a>
+      )}
+
+      {poll && (
+        <div className="poll-card" role="group" aria-label={`Poll: ${poll.question}`}>
+          <div className="poll-question">{poll.question}</div>
+          <div className="poll-options">
+            {poll.options.map((opt, idx) => {
+              const votes = opt.votes?.length || 0;
+              const pct = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
+              const isSelected = myVoteIdx === idx;
+              return (
+                <button
+                  key={opt._id || idx}
+                  type="button"
+                  disabled={votingIdx !== null}
+                  className={`poll-option ${isSelected ? 'selected' : ''}`}
+                  onClick={() => handleVoteClick(idx)}
+                >
+                  <span
+                    className="poll-bar-fill"
+                    style={{ width: totalVotes > 0 ? `${pct}%` : '0%' }}
+                    aria-hidden="true"
+                  />
+                  <span className="poll-option-label">
+                    {isSelected && <IconCheck size={14} />}
+                    <span>{opt.text}</span>
+                  </span>
+                  <span className="poll-pct">{totalVotes > 0 ? `${pct}%` : ''}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="poll-meta">
+            {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+            {currentUser ? ' · Click to vote or switch' : ' · Sign in to vote'}
+          </div>
+        </div>
+      )}
+
       {post.image && (
-        <button type="button" className="post-image-btn" onClick={() => onOpenImage(post.image)}>
+        <button
+          type="button"
+          className="post-image-btn"
+          onClick={() => onOpenImage(post.image)}
+          aria-label="Open full-size image"
+        >
           <img src={post.image} alt="Post attachment" loading="lazy" />
         </button>
       )}
@@ -247,9 +367,10 @@ export default function PostCard({
             className={`action-btn like-btn-wrap ${liked ? 'liked' : ''} ${heartPop ? 'pop' : ''}`}
             onClick={handleLikeClick}
             onAnimationEnd={() => setHeartPop(false)}
+            aria-label={liked ? 'Unlike post' : 'Like post'}
           >
             <IconHeart size={17} filled={liked} />
-            <span>{likes.length}</span>
+            <span className="like-count">{likes.length}</span>
             {pointsDelta && (
               <span
                 className={`points-float ${pointsDelta === '+5' ? 'plus' : 'minus'}`}
@@ -263,11 +384,18 @@ export default function PostCard({
             type="button"
             className="action-btn"
             onClick={() => setCommentsOpen((o) => !o)}
+            aria-label="Toggle comments"
+            aria-expanded={commentsOpen}
           >
             <IconComment size={17} />
             <span>{comments.length}</span>
           </button>
-          <button type="button" className="action-btn" onClick={() => onShare(post)}>
+          <button
+            type="button"
+            className="action-btn"
+            onClick={() => onShare(post)}
+            aria-label="Copy post permalink"
+          >
             <IconShare size={16} />
           </button>
         </div>
@@ -310,6 +438,7 @@ export default function PostCard({
                         className="comment-delete"
                         onClick={() => onDeleteComment(post._id, c._id)}
                         title="Delete comment"
+                        aria-label="Delete comment"
                       >
                         <IconX size={12} />
                       </button>
@@ -320,6 +449,7 @@ export default function PostCard({
               </div>
             ))
           )}
+          <div ref={commentsEndRef} />
 
           <form className="comment-form" onSubmit={handleCommentSubmit}>
             <input
@@ -328,6 +458,7 @@ export default function PostCard({
               value={commentText}
               maxLength={500}
               onChange={(e) => setCommentText(e.target.value)}
+              aria-label="Write a comment"
             />
             <button type="submit" className="btn-primary btn-xs">
               Send
