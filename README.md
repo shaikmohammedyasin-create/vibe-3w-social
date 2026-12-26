@@ -2,6 +2,17 @@
 
 A clean, consumer-grade social feed built with **React.js (Vite)**, **Node.js / Express**, **MongoDB (Mongoose)**, and **100% plain CSS (zero TailwindCSS)**.
 
+## Live Links & Reviewer Quick-Start
+
+| Resource | URL |
+|---|---|
+| **Public GitHub Repo** | https://github.com/shaikmohammedyasin-create/vibe-3w-social |
+| **Live Frontend (Vercel)** | https://frontend-chi-ivory-51.vercel.app |
+| **Backend Blueprint (Render)** | [`render.yaml`](./render.yaml) (`GET /api/health`) |
+
+- **Hard rules verified:** Strictly **2** MongoDB collections (`users` & `posts`) · **0** TailwindCSS anywhere · Zero committed `.env` / `node_modules` / `dist`.
+- **One-click Demo Logins:** `@yasin_dev` (`yasin@demo.dev` / `demo123`), `@ananya_ui` (`ananya@demo.dev` / `demo123`).
+
 ## Architecture
 
 ```mermaid
