@@ -182,6 +182,35 @@ export default function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, [loadLeaderboard]);
 
+  // Keep signed-in user profile fresh from MongoDB users collection after reload
+  useEffect(() => {
+    const token = localStorage.getItem('vibe_token');
+    if (!token || !user?.username) return;
+    let cancelled = false;
+    api
+      .getProfile(user.username)
+      .then((data) => {
+        if (cancelled || !data?.user) return;
+        setUser((prev) => {
+          if (!prev || prev.username !== data.user.username) return prev;
+          const next = {
+            ...prev,
+            points: data.user.points,
+            bio: data.user.bio || '',
+            bannerColor: data.user.bannerColor || '#f1ecff',
+            following: data.user.following || [],
+          };
+          localStorage.setItem('vibe_user', JSON.stringify(next));
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Handle /post/:id permalink on initial load
   useEffect(() => {
     const match = window.location.pathname.match(/^\/post\/([a-f0-9]{24})$/i);
@@ -210,6 +239,13 @@ export default function App() {
       setEditingBio(false);
       return;
     }
+    if (user && profileUser === user.username) {
+      setBioDraft(user.bio || '');
+      setBannerDraft(user.bannerColor || '#f1ecff');
+    } else {
+      setBioDraft('');
+      setBannerDraft('#f1ecff');
+    }
     let cancelled = false;
     api
       .getProfile(profileUser)
@@ -225,7 +261,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [profileUser]);
+  }, [profileUser, user?.username, user?.bio, user?.bannerColor]);
 
   function updateUser(patch) {
     setUser((prev) => {
@@ -1026,7 +1062,8 @@ export default function App() {
           aria-label="Scroll back to top"
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         >
-          ↑ Top
+          <span aria-hidden="true">↑</span>
+          <span className="scroll-top-label"> Top</span>
         </button>
       )}
 
@@ -1167,7 +1204,11 @@ export default function App() {
           <div className="modal-card modal-sm profile-modal-card" onClick={(e) => e.stopPropagation()}>
             <div
               className="profile-banner"
-              style={{ background: editingBio ? bannerDraft : profileData?.bannerColor || '#f1ecff' }}
+              style={{
+                background: editingBio
+                  ? bannerDraft
+                  : profileData?.bannerColor || (isOwnProfile ? user?.bannerColor : '') || '#f1ecff',
+              }}
             >
               <button
                 className="icon-circle-btn profile-close-btn"
@@ -1194,7 +1235,7 @@ export default function App() {
                   <h2>@{profileUser}</h2>
                   {!editingBio && (
                     <p className="muted-sub">
-                      {profileData?.bio || 'Builder on vibe.'}
+                      {profileData?.bio || (isOwnProfile ? user?.bio : '') || 'Builder on vibe.'}
                     </p>
                   )}
                 </div>
