@@ -18,10 +18,15 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
 
 const app = express();
 
-const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
+const defaultOrigins = [
+  'http://localhost:5173',
+  'https://frontend-chi-ivory-51.vercel.app',
+];
+const envOrigins = (process.env.FRONTEND_URL || '')
   .split(',')
-  .map((o) => o.trim().replace(/\/$/, ''))
+  .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
+const allowedOrigins = [...new Set([...defaultOrigins, ...envOrigins])];
 
 app.use(
   cors({
