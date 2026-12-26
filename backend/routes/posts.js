@@ -239,7 +239,12 @@ router.delete('/:id', auth, async (req, res) => {
       return res.status(403).json({ message: 'You can only delete your own posts.' });
     }
     await existing.deleteOne();
-    return res.json({ deletedId: req.params.id });
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user.id,
+      [{ $set: { points: { $max: [0, { $subtract: ['$points', 100] }] } } }],
+      { new: true }
+    ).select('points');
+    return res.json({ deletedId: req.params.id, deltaPoints: -100, points: updatedUser?.points ?? 0 });
   } catch (err) {
     console.error('Delete post error:', err.message);
     return res.status(500).json({ message: 'Failed to delete post.' });

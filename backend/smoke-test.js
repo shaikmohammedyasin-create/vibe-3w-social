@@ -61,8 +61,11 @@ async function call(path, method = 'GET', body = null, token = null) {
   const sorted = await call('/api/posts?sort=liked&limit=5');
   console.log('9. Sorted feed OK:', sorted.posts.length);
 
-  await call(`/api/posts/${postId}`, 'DELETE', null, token);
-  console.log('10. Cleanup delete OK');
+  const deleted = await call(`/api/posts/${postId}`, 'DELETE', null, token);
+  if (deleted.deltaPoints !== -100 || typeof deleted.points !== 'number') {
+    throw new Error(`Expected delete points delta -100, got ${JSON.stringify(deleted)}`);
+  }
+  console.log('10. Cleanup delete & -100 points OK:', deleted.points);
   console.log('\nALL 10 SMOKE TESTS PASSED!');
 })().catch((err) => {
   console.error('SMOKE TEST FAILED:', err.message);
