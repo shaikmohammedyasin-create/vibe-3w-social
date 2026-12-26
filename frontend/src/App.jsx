@@ -176,11 +176,12 @@ export default function App() {
   async function confirmDeletePost() {
     if (!deleteTarget) return;
     try {
-      await api.deletePost(deleteTarget._id);
+      const data = await api.deletePost(deleteTarget._id);
       setPosts((prev) => prev.filter((p) => p._id !== deleteTarget._id));
       setPagination((prev) => ({ ...prev, total: Math.max(0, (prev.total || 1) - 1) }));
+      updateUserPoints(data.points);
       setDeleteTarget(null);
-      showToast('Post deleted');
+      showToast('Post deleted (−100 pts)');
     } catch (err) {
       showToast(err.message || 'Delete failed.');
     }
