@@ -48,6 +48,11 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState('login');
   const [tab, setTab] = useState('all'); // all | saved | mine
+  const [sort, setSort] = useState('latest'); // latest | liked | discussed
+  const [apiStatus, setApiStatus] = useState('checking'); // checking | ok | waking
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [showTopBtn, setShowTopBtn] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [activeAuthor, setActiveAuthor] = useState('');
   const [savedIds, setSavedIds] = useState(() => {
@@ -95,26 +100,48 @@ export default function App() {
   }, []);
 
   const loadPosts = useCallback(
-    async (page = 1, append = false) => {
+    async (page = 1, append = false, sortMode = sort) => {
       if (append) setLoadingMore(true);
       else setLoading(true);
+      const wakeTimer = setTimeout(() => setApiStatus((s) => (s === 'ok' ? s : 'waking')), 2500);
       try {
-        const data = await api.getPosts(page, 6);
+        const data = await api.getPosts(page, 6, { sort: sortMode });
         setPosts((prev) => (append ? [...prev, ...(data.posts || [])] : data.posts || []));
         setPagination(data.pagination || { page, total: 0, hasMore: false });
+        setApiStatus('ok');
       } catch (err) {
+        setApiStatus('waking');
         showToast(err.message || 'Could not load feed.');
       } finally {
+        clearTimeout(wakeTimer);
         setLoading(false);
         setLoadingMore(false);
+        setRefreshing(false);
       }
     },
-    [showToast]
+    [showToast, sort]
   );
 
+  const loadLeaderboard = useCallback(async () => {
+    try {
+      const data = await api.getLeaderboard();
+      setLeaderboard(data.leaders || data.users || []);
+    } catch {
+      // silent fallback to BUILDERS
+    }
+  }, []);
+
   useEffect(() => {
-    loadPosts(1, false);
-  }, [loadPosts]);
+    loadPosts(1, false, sort);
+  }, [loadPosts, sort]);
+
+  useEffect(() => {
+    loadLeaderboard();
+    api.health().then(() => setApiStatus('ok')).catch(() => setApiStatus('waking'));
+    const onScroll = () => setShowTopBtn(window.scrollY > 400);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [loadLeaderboard]);
 
   function updateUserPoints(newPoints) {
     if (typeof newPoints !== 'number') return;
@@ -180,10 +207,27 @@ export default function App() {
       setPosts((prev) => prev.filter((p) => p._id !== deleteTarget._id));
       setPagination((prev) => ({ ...prev, total: Math.max(0, (prev.total || 1) - 1) }));
       updateUserPoints(data.points);
+      loadLeaderboard();
       setDeleteTarget(null);
       showToast('Post deleted (−100 pts)');
     } catch (err) {
       showToast(err.message || 'Delete failed.');
+    }
+  }
+
+  async function handleTogglePin(id) {
+    try {
+      const data = await api.togglePin(id);
+      setPosts((prev) => {
+        const updated = prev.map((p) => (p._id === id ? data.post : p));
+        return [...updated].sort((a, b) => {
+          if (!!a.pinned !== !!b.pinned) return b.pinned ? 1 : -1;
+          return new Date(b.createdAt) - new Date(a.createdAt);
+        });
+      });
+      showToast(data.post?.pinned ? 'Pinned to top!' : 'Post unpinned');
+    } catch (err) {
+      showToast(err.message || 'Could not toggle pin.');
     }
   }
 
@@ -297,6 +341,11 @@ export default function App() {
         <div className="brand">
           <span className="brand-dot" />
           <span>vibe.</span>
+          <span
+            className={`api-health-dot ${apiStatus}`}
+            title={apiStatus === 'ok' ? 'API Live (Render)' : 'Waking server...'}
+            aria-label={apiStatus === 'ok' ? 'API connected' : 'Connecting to API'}
+          />
         </div>
 
         <nav className="rail-nav">
@@ -447,6 +496,14 @@ export default function App() {
           </section>
         )}
 
+        {/* Render cold-start wake-up banner */}
+        {apiStatus === 'waking' && loading && (
+          <div className="wakeup-banner" role="status">
+            <span className="wakeup-spinner" aria-hidden="true" />
+            <span>Waking server on Render free tier — takes ~20s on first load...</span>
+          </div>
+        )}
+
         {/* Composer */}
         <CreatePost
           user={user}
@@ -477,19 +534,50 @@ export default function App() {
               </button>
             )}
           </div>
-          <div className="seg-tabs">
-            <button className={`seg-tab ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>
-              All vibes
-            </button>
-            <button className={`seg-tab ${tab === 'saved' ? 'active' : ''}`} onClick={() => setTab('saved')}>
-              Saved
-            </button>
-            <button
-              className={`seg-tab ${tab === 'mine' ? 'active' : ''}`}
-              onClick={() => (user ? setTab('mine') : requireAuth())}
-            >
-              Mine
-            </button>
+          <div className="controls-bottom-row">
+            <div className="seg-tabs">
+              <button className={`seg-tab ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>
+                All vibes
+              </button>
+              <button className={`seg-tab ${tab === 'saved' ? 'active' : ''}`} onClick={() => setTab('saved')}>
+                Saved
+              </button>
+              <button
+                className={`seg-tab ${tab === 'mine' ? 'active' : ''}`}
+                onClick={() => (user ? setTab('mine') : requireAuth())}
+              >
+                Mine
+              </button>
+            </div>
+            <div className="sort-row" role="group" aria-label="Sort posts">
+              {[
+                ['latest', 'Latest'],
+                ['liked', 'Most liked'],
+                ['discussed', 'Discussed'],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`sort-pill ${sort === key ? 'active' : ''}`}
+                  onClick={() => setSort(key)}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`icon-subtle-btn refresh-btn ${refreshing ? 'spinning' : ''}`}
+                title="Refresh feed"
+                aria-label="Refresh feed"
+                onClick={() => {
+                  setRefreshing(true);
+                  loadPosts(1, false, sort);
+                  loadLeaderboard();
+                }}
+              >
+                ↻
+              </button>
+            </div>
           </div>
         </section>
 
@@ -515,6 +603,20 @@ export default function App() {
           <div className="empty-card">
             <h3>No vibes match yet</h3>
             <p className="muted-sub">Try clearing your filters or publish a fresh update.</p>
+            {(search || activeAuthor || tab !== 'all') && (
+              <button
+                type="button"
+                className="btn-soft"
+                style={{ marginTop: 10 }}
+                onClick={() => {
+                  setSearch('');
+                  setActiveAuthor('');
+                  setTab('all');
+                }}
+              >
+                Clear all filters
+              </button>
+            )}
           </div>
         ) : (
           filteredPosts.map((post) => (
@@ -528,6 +630,7 @@ export default function App() {
               onAddComment={handleAddComment}
               onDeleteComment={handleDeleteComment}
               onEditPost={handleEditPost}
+              onTogglePin={handleTogglePin}
               onDeletePost={setDeleteTarget}
               onTagClick={(tag) => setSearch(tag)}
               onOpenLikes={setLikesModal}
@@ -591,17 +694,43 @@ export default function App() {
         </div>
 
         <div className="side-card">
-          <h3>Active builders</h3>
+          <h3>Top builders</h3>
           <div className="builder-list">
-            {BUILDERS.map((name) => (
-              <button key={name} className="builder-row" onClick={() => setProfileUser(name)}>
-                <img className="avatar-sm" src={getAvatar(name)} alt={name} />
-                <span>@{name}</span>
-              </button>
-            ))}
+            {(leaderboard.length > 0
+              ? leaderboard.slice(0, 5)
+              : BUILDERS.map((u) => ({ username: u, points: null }))
+            ).map((entry, idx) => {
+              const name = entry.username;
+              const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
+              return (
+                <button key={name} className="builder-row leaderboard-row" onClick={() => setProfileUser(name)}>
+                  <span className="leader-rank" aria-hidden="true">{medal}</span>
+                  <img className="avatar-sm" src={getAvatar(name)} alt={name} />
+                  <span className="leader-name">@{name}</span>
+                  {typeof entry.points === 'number' && (
+                    <span className="leader-pts">{entry.points} pts</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
+        <div className="side-proof-badge">
+          2 MongoDB collections · Pure plain CSS
+        </div>
       </aside>
+
+      {/* Scroll-to-top floating pill */}
+      {showTopBtn && (
+        <button
+          type="button"
+          className="scroll-top-pill"
+          aria-label="Scroll back to top"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        >
+          ↑ Top
+        </button>
+      )}
 
       {/* Mobile Floating Pill Bottom Dock */}
       <nav className="bottom-dock">

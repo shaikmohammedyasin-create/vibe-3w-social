@@ -55,6 +55,7 @@ export default function PostCard({
   onAddComment,
   onDeleteComment,
   onEditPost,
+  onTogglePin,
   onDeletePost,
   onTagClick,
   onOpenLikes,
@@ -75,6 +76,8 @@ export default function PostCard({
   const liked = currentUser && (post.likes || []).includes(currentUser.username);
   const likes = post.likes || [];
   const comments = post.comments || [];
+  const wordCount = (post.text || '').trim().split(/\s+/).filter(Boolean).length;
+  const readMins = wordCount >= 40 ? Math.max(1, Math.round(wordCount / 180)) : 0;
 
   function handleLikeClick() {
     setHeartPop(false);
@@ -125,13 +128,21 @@ export default function PostCard({
   }
 
   return (
-    <article className="post-card">
+    <article className={`post-card ${post.pinned ? 'is-pinned' : ''}`}>
+      {post.pinned && (
+        <div className="pinned-ribbon" aria-label="Pinned post">
+          <span aria-hidden="true">📌</span> Pinned vibe
+        </div>
+      )}
       <div className="post-header">
         <div className="post-author" onClick={() => onOpenProfile(post.username)}>
           <Avatar username={post.username} size="md" />
           <div>
             <div className="author-name">@{post.username}</div>
-            <div className="author-meta">{formatRelative(post.createdAt)}</div>
+            <div className="author-meta">
+              {formatRelative(post.createdAt)}
+              {readMins > 0 && <span className="read-time-pill">{readMins} min read</span>}
+            </div>
           </div>
         </div>
 
@@ -139,10 +150,22 @@ export default function PostCard({
           {post.mood && <span className={`mood-badge mood-${post.mood}`}>{post.mood}</span>}
           {isOwner && !editing && (
             <div className="owner-actions">
+              {onTogglePin && (
+                <button
+                  type="button"
+                  className={`icon-subtle-btn ${post.pinned ? 'pin-active' : ''}`}
+                  title={post.pinned ? 'Unpin post' : 'Pin post to top'}
+                  aria-label={post.pinned ? 'Unpin post' : 'Pin post to top'}
+                  onClick={() => onTogglePin(post._id)}
+                >
+                  <span style={{ fontSize: 13 }} aria-hidden="true">📌</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-subtle-btn"
                 title="Edit post"
+                aria-label="Edit post"
                 onClick={() => {
                   setEditText(post.text || '');
                   setEditMood(post.mood || 'Shipping');
