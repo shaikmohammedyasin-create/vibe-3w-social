@@ -425,12 +425,23 @@ export default function App() {
               {theme === 'light' ? <IconMoon size={16} /> : <IconSun size={16} />}
             </button>
             {user ? (
-              <button className="profile-pill" onClick={() => setProfileUser(user.username)}>
-                {getAvatar(user.username) && (
-                  <img src={getAvatar(user.username)} alt={user.username} />
-                )}
-                <span className="pts-chip">{user.points ?? 50} pts</span>
-              </button>
+              <>
+                <button className="profile-pill" onClick={() => setProfileUser(user.username)} aria-label="Open profile">
+                  {getAvatar(user.username) && (
+                    <img src={getAvatar(user.username)} alt={user.username} />
+                  )}
+                  <span className="pts-chip">{user.points ?? 50} pts</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-circle-btn"
+                  title="Sign out"
+                  aria-label="Sign out"
+                  onClick={handleLogout}
+                >
+                  <IconLogOut size={16} />
+                </button>
+              </>
             ) : (
               <button className="btn-primary btn-xs" onClick={requireAuth}>
                 Sign in
@@ -851,6 +862,19 @@ export default function App() {
             >
               Filter feed by @{profileUser}
             </button>
+            {user && user.username === profileUser && (
+              <button
+                type="button"
+                className="btn-soft full-width"
+                style={{ marginTop: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                onClick={() => {
+                  setProfileUser(null);
+                  handleLogout();
+                }}
+              >
+                <IconLogOut size={15} /> Sign out
+              </button>
+            )}
           </div>
         </div>
       )}
